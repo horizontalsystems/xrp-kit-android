@@ -137,6 +137,12 @@ class SignerTest {
         assertThrows(IllegalArgumentException::class.java) { Signer.address(signer.publicKey.copyOf(32)) }
         assertThrows(IllegalArgumentException::class.java) { Signer.address(ByteArray(65)) }
         assertThrows(IllegalArgumentException::class.java) { Signer.address(ByteArray(0)) }
+        // The right length, but not a key
+        assertThrows(IllegalArgumentException::class.java) { Signer.address(ByteArray(33)) }
+        assertThrows(IllegalArgumentException::class.java) { Signer.address(ByteArray(33) { 0xED.toByte() }) }
+        // x = 5 has no point on the curve
+        assertThrows(IllegalArgumentException::class.java) { Signer.address(byteArrayOf(2) + ByteArray(31) + byteArrayOf(5)) }
+        assertThrows(IllegalArgumentException::class.java) { Signer.address(byteArrayOf(4) + signer.publicKey.copyOfRange(1, 33)) }
     }
 
     @Test

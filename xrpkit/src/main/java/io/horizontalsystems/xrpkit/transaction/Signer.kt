@@ -58,8 +58,26 @@ class Signer(private val privateKey: BigInteger) : ISigner {
         @Deprecated("Implement ISigner and pass it to the kit, so that the seed never reaches the kit")
         fun getInstance(seed: ByteArray, account: Int = 0): Signer = Signer(privateKey(seed, account))
 
-        /** Classic address of a 33-byte compressed secp256k1 public key. */
-        fun address(publicKey: ByteArray): String = AccountId.fromPublicKey(publicKey).address
+        /**
+         * Classic address of a 33-byte compressed secp256k1 public key. Bytes that are not such a
+         * key have no address: nobody could spend from it.
+         */
+        fun address(publicKey: ByteArray): String {
+            require(isPublicKey(publicKey)) { "Not a compressed secp256k1 public key" }
+
+            return AccountId.fromPublicKey(publicKey).address
+        }
+
+        private fun isPublicKey(publicKey: ByteArray): Boolean {
+            if (publicKey.size != 33 || (publicKey[0] != 0x02.toByte() && publicKey[0] != 0x03.toByte())) return false
+
+            return try {
+                ECKey.ecParams.curve.decodePoint(publicKey).isValid
+            } catch (e: RuntimeException) {
+                // not a point on the curve
+                false
+            }
+        }
 
         fun privateKey(seed: ByteArray, account: Int = 0): BigInteger {
             val hdWallet = HDWallet(seed, COIN_TYPE, HDWallet.Purpose.BIP44)
