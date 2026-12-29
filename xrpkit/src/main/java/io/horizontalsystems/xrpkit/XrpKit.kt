@@ -18,6 +18,7 @@ import io.horizontalsystems.xrpkit.network.RpcProvider
 import io.horizontalsystems.xrpkit.sync.SyncTimer
 import io.horizontalsystems.xrpkit.sync.Syncer
 import io.horizontalsystems.xrpkit.sync.TransactionSyncer
+import io.horizontalsystems.xrpkit.transaction.ISigner
 import io.horizontalsystems.xrpkit.transaction.Signer
 import io.horizontalsystems.xrpkit.transaction.TransactionSender
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +50,10 @@ class XrpKit private constructor(
     private var scope: CoroutineScope? = null
 
     val isMainNet: Boolean get() = network.isMainNet
+    /**
+     * True when the kit holds no key of its own. Such a kit still sends through an [ISigner]
+     * passed to the send itself.
+     */
     val isWatchOnly: Boolean get() = signer == null
 
     val syncState: SyncState get() = syncer.syncState
@@ -158,20 +163,22 @@ class XrpKit private constructor(
      * network rejects it with tecNO_DST_INSUF_XRP. Returns the pending transaction; its hash is
      * final and the record is updated by later syncs.
      */
-    suspend fun sendXrp(destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null): Transaction {
-        val signer = requireSigner()
+    suspend fun sendXrp(destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null, signer: ISigner): Transaction {
         val (address, tag) = resolveDestination(destination, destinationTag)
         val tx = transactionSender.sendPayment(signer, address, Amount.Xrp.fromXrp(amount), tag, memo)
         syncAfterSend()
         return tx
     }
 
+    @Deprecated("Pass an ISigner to the send, so that the seed never reaches the kit")
+    suspend fun sendXrp(destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null): Transaction =
+        sendXrp(destination, amount, destinationTag, memo, requireSigner())
+
     /**
      * Sends an issued token over the trust line. SendMax equals the amount so an issuer transfer
      * fee surfaces as a failure rather than a silent shortfall.
      */
-    suspend fun sendToken(currency: String, issuer: String, destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null): Transaction {
-        val signer = requireSigner()
+    suspend fun sendToken(currency: String, issuer: String, destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null, signer: ISigner): Transaction {
         val (address, tag) = resolveDestination(destination, destinationTag)
         val issued = Amount.Issued(amount, CurrencyCodec.normalize(currency), issuer)
         val tx = transactionSender.sendPayment(signer, address, issued, tag, memo, sendMax = issued)
@@ -179,13 +186,20 @@ class XrpKit private constructor(
         return tx
     }
 
+    @Deprecated("Pass an ISigner to the send, so that the seed never reaches the kit")
+    suspend fun sendToken(currency: String, issuer: String, destination: String, amount: BigDecimal, destinationTag: Long? = null, memo: String? = null): Transaction =
+        sendToken(currency, issuer, destination, amount, destinationTag, memo, requireSigner())
+
     /** Creates or updates a trust line. Costs one owner reserve increment while the line exists. */
-    suspend fun setTrustLine(currency: String, issuer: String, limit: BigDecimal = DEFAULT_TRUST_LIMIT, memo: String? = null): Transaction {
-        val signer = requireSigner()
+    suspend fun setTrustLine(currency: String, issuer: String, limit: BigDecimal = DEFAULT_TRUST_LIMIT, memo: String? = null, signer: ISigner): Transaction {
         val tx = transactionSender.setTrustLine(signer, currency, issuer, limit, memo)
         syncAfterSend()
         return tx
     }
+
+    @Deprecated("Pass an ISigner to the send, so that the seed never reaches the kit")
+    suspend fun setTrustLine(currency: String, issuer: String, limit: BigDecimal = DEFAULT_TRUST_LIMIT, memo: String? = null): Transaction =
+        setTrustLine(currency, issuer, limit, memo, requireSigner())
 
     private fun requireSigner(): Signer = signer ?: throw WalletError.WatchOnly()
 
@@ -254,6 +268,15 @@ class XrpKit private constructor(
         class WatchOnly : WalletError("Watch-only wallet cannot sign")
     }
 
+    /** The signer returned something the kit cannot use. Nothing was stored or submitted. */
+    sealed class SignError(message: String) : Exception(message) {
+        /** The signature is not the 64 bytes of a compact `r | s` signature. */
+        class InvalidSignatureLength : SignError("Signer returned a signature of the wrong length")
+
+        /** The signature has a high `s`, or was not made by the signer's public key over the digest the kit asked to sign. */
+        class InvalidSignature : SignError("Signer returned an invalid signature")
+    }
+
     companion object {
         /** Network defaults since December 2024, used until the first `server_state` response. */
         const val DEFAULT_BASE_RESERVE_DROPS = 1_000_000L
@@ -275,9 +298,34 @@ class XrpKit private constructor(
             syncInterval: Long = 10,
             rpcUrls: List<URL> = network.rpcUrls,
         ): XrpKit {
-            val signer = (wallet as? XrpWallet.Seed)?.let { Signer.getInstance(it.seed) }
+            val signer = (wallet as? XrpWallet.Seed)?.let { Signer(Signer.privateKey(it.seed)) }
             val address = signer?.accountId?.address ?: getAddress(wallet)
 
+            return getInstance(context, address, signer, network, walletId, syncInterval, rpcUrls)
+        }
+
+        /**
+         * A kit that never sees a seed or a private key: an [ISigner] is passed into each send.
+         * [address] is the classic address, e.g. `Signer.address(signer.publicKey)`.
+         */
+        fun getInstance(
+            context: Context,
+            address: String,
+            network: Network,
+            walletId: String,
+            syncInterval: Long = 10,
+            rpcUrls: List<URL> = network.rpcUrls,
+        ): XrpKit = getInstance(context, AccountId.fromAddress(address).address, null, network, walletId, syncInterval, rpcUrls)
+
+        private fun getInstance(
+            context: Context,
+            address: String,
+            signer: Signer?,
+            network: Network,
+            walletId: String,
+            syncInterval: Long,
+            rpcUrls: List<URL>,
+        ): XrpKit {
             val rpcProvider = RpcProvider.create(rpcUrls)
             val storage = Storage(XrpDatabaseManager.getDatabase(context, network, walletId))
             val transactionSyncer = TransactionSyncer(address, rpcProvider, storage)

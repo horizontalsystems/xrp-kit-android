@@ -39,8 +39,8 @@ class TestnetIntegrationTest {
         val fee = rpc.fee()
         println("fee base=${fee.baseFeeDrops} open=${fee.openLedgerFeeDrops}")
 
-        val sender = Signer.getInstance(Mnemonic().toSeed(Mnemonic().generate()))
-        val receiver = Signer.getInstance(Mnemonic().toSeed(Mnemonic().generate()))
+        val sender = Signer(Signer.privateKey(Mnemonic().toSeed(Mnemonic().generate())))
+        val receiver = Signer(Signer.privateKey(Mnemonic().toSeed(Mnemonic().generate())))
         println("sender ${sender.accountId.address}, receiver ${receiver.accountId.address}")
 
         // fund the sender
@@ -74,7 +74,7 @@ class TestnetIntegrationTest {
             memo = "xrp-android integration",
         )
         val tx = TransactionBuilder.payment(common, receiver.accountId.address, Amount.Xrp.fromXrp(BigDecimal("2.5")), destinationTag = 777)
-        val signed = TransactionBuilder.sign(tx, sender)
+        val signed = TransactionBuilder.sign(tx, sender, sender.publicKey)
         println("signed blob ${signed.blobHex}")
 
         val submit = rpc.submit(signed.blobHex)

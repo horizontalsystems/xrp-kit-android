@@ -2,6 +2,7 @@ package io.horizontalsystems.xrpkit.transaction
 
 import io.horizontalsystems.xrpkit.codec.BinarySerializer
 import io.horizontalsystems.xrpkit.codec.CurrencyCodec
+import io.horizontalsystems.xrpkit.crypto.EcdsaSignature
 import io.horizontalsystems.xrpkit.crypto.toHex
 import io.horizontalsystems.xrpkit.models.Amount
 import java.math.BigDecimal
@@ -75,9 +76,17 @@ internal object TransactionBuilder {
         val blobHex: String get() = blob.toHex()
     }
 
-    fun sign(tx: MutableMap<String, Any?>, signer: Signer): Signed {
+    /**
+     * Hashing and encoding stay here: the signer receives only the digest. What it returns is
+     * checked against its public key and that digest before it becomes part of the transaction.
+     */
+    suspend fun sign(tx: MutableMap<String, Any?>, signer: ISigner, publicKey: ByteArray): Signed {
         val signingHash = BinarySerializer.signingHash(tx)
-        tx["TxnSignature"] = signer.sign(signingHash).toHex()
+        // copies: the signer keeps no reference to the digest that is verified, nor to the signature
+        val signature = signer.sign(signingHash.copyOf()).copyOf()
+        EcdsaSignature.validate(signature, signingHash, publicKey)
+
+        tx["TxnSignature"] = EcdsaSignature.der(signature).toHex()
         val blob = BinarySerializer.serialize(tx)
         val hash = BinarySerializer.transactionHash(blob).toHex()
         return Signed(blob, hash)

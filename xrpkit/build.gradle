@@ -74,4 +74,6 @@ dependencies {
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'com.google.code.gson:gson:2.13.2'
+    // mocks the Room-backed Storage in TransactionSenderTest
+    testImplementation 'org.mockito:mockito-core:5.23.0'
 }

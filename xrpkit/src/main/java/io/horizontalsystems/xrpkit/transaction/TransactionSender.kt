@@ -5,6 +5,8 @@ import io.horizontalsystems.xrpkit.database.Storage
 import io.horizontalsystems.xrpkit.models.Amount
 import io.horizontalsystems.xrpkit.models.Transaction
 import io.horizontalsystems.xrpkit.network.RpcProvider
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
@@ -24,7 +26,7 @@ internal class TransactionSender(
     suspend fun estimateFeeDrops(): Long = feeDrops(rpcProvider.fee())
 
     suspend fun sendPayment(
-        signer: Signer,
+        signer: ISigner,
         destination: String,
         amount: Amount,
         destinationTag: Long?,
@@ -34,15 +36,24 @@ internal class TransactionSender(
         TransactionBuilder.payment(common, destination, amount, destinationTag, sendMax)
     }
 
-    suspend fun setTrustLine(signer: Signer, currency: String, issuer: String, limit: BigDecimal, memo: String?): Transaction =
+    suspend fun setTrustLine(signer: ISigner, currency: String, issuer: String, limit: BigDecimal, memo: String?): Transaction =
         submit(signer, memo) { common -> TransactionBuilder.trustSet(common, currency, issuer, limit) }
 
     private suspend fun submit(
-        signer: Signer,
+        signer: ISigner,
         memo: String?,
         build: (TransactionBuilder.Common) -> MutableMap<String, Any?>,
     ): Transaction = sendMutex.withLock {
-        if (signer.accountId.address != address) {
+        // read once: the key that is checked against the address is the one that goes into the
+        // transaction and the one the signature is verified against
+        val publicKey = signer.publicKey.copyOf()
+
+        val signerAddress = try {
+            Signer.address(publicKey)
+        } catch (e: IllegalArgumentException) {
+            null
+        }
+        if (signerAddress != address) {
             throw SendError.SignerMismatch()
         }
         val info = rpcProvider.accountInfo(address) ?: throw SendError.AccountNotFound()
@@ -54,11 +65,14 @@ internal class TransactionSender(
             sequence = info.sequence,
             feeDrops = feeDrops(fee),
             lastLedgerSequence = serverState.validatedLedger + LAST_LEDGER_OFFSET,
-            signingPubKeyHex = signer.publicKey.toHex(),
+            signingPubKeyHex = publicKey.toHex(),
             memo = memo,
         )
         val tx = build(common)
-        val signed = TransactionBuilder.sign(tx, signer)
+        // a signer that throws, a cancelled one included, leaves nothing behind: no record, no submission
+        val signed = TransactionBuilder.sign(tx, signer, publicKey)
+        // a send cancelled while the signer was working is not submitted
+        currentCoroutineContext().ensureActive()
 
         val result = rpcProvider.submit(signed.blobHex)
         if (!result.isSuccess && !result.isQueued) {
@@ -99,7 +113,7 @@ internal class TransactionSender(
         /** The kit's own account has never been funded, so it has no sequence to sign with. */
         class AccountNotFound : SendError("Account is not activated")
 
-        /** The signer's key does not derive the kit's address (e.g. a watch-only kit). */
+        /** The signer's public key does not derive the kit's address, or is not a 33-byte key. */
         class SignerMismatch : SendError("Signer does not match the kit address")
 
         /** rippled rejected the transaction. [engineResult] is the tec/tef/tem/ter code. */
